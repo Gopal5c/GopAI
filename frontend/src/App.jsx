@@ -1,5 +1,5 @@
-
 import { useEffect, useState } from "react";
+import ReactMarkdown from "react-markdown";
 import "./App.css";
 
 const API_URL = "http://127.0.0.1:8000";
@@ -23,6 +23,8 @@ function App() {
   const [chats, setChats] = useState([]);
   const [activeChat, setActiveChat] = useState(null);
   const [currentView, setCurrentView] = useState("chat");
+  const [archivedChats, setArchivedChats] = useState([]);
+  const [isLoadingArchived, setIsLoadingArchived] = useState(false);
 
   const [memories, setMemories] = useState([]);
   const [selectedCategory, setSelectedCategory] = useState("All");
@@ -30,6 +32,11 @@ function App() {
 
   const [message, setMessage] = useState("");
   const [sidebarOpen, setSidebarOpen] = useState(true);
+
+  // Workspace menu states
+  const [chatMenuOpen, setChatMenuOpen] = useState(null);
+  const [mainMenuOpen, setMainMenuOpen] = useState(false);
+  const [profileMenuOpen, setProfileMenuOpen] = useState(false);
 
   const [isTyping, setIsTyping] = useState(false);
   const [isLoadingChats, setIsLoadingChats] = useState(true);
@@ -86,6 +93,28 @@ function App() {
 
     loadChats();
   }, []);
+
+    async function loadArchivedChats() {
+  setIsLoadingArchived(true);
+
+  try {
+    const response = await fetch(
+      `${API_URL}/api/conversations/archived`
+    );
+
+    if (!response.ok) {
+      throw new Error("Failed to load archived chats.");
+    }
+
+    const data = await response.json();
+    setArchivedChats(data);
+  } catch (error) {
+    console.error("Load archived chats error:", error);
+    alert(error.message);
+  } finally {
+    setIsLoadingArchived(false);
+  }
+}
 
   // ==========================================
   // 4. CREATE NEW CHAT
@@ -230,6 +259,201 @@ function App() {
     }
   }
 
+
+async function deleteChat(chat) {
+  const confirmed = window.confirm(
+    `Are you sure you want to permanently delete "${chat.title}"?`
+  );
+
+  if (!confirmed) return;
+
+  try {
+    const response = await fetch(
+      `${API_URL}/api/conversations/${chat.dbId}`,
+      {
+        method: "DELETE",
+      }
+    );
+
+    if (!response.ok) {
+      const error = await response.json();
+      throw new Error(error.detail || "Failed to delete chat.");
+    }
+
+    setChats((previous) =>
+      previous.filter((item) => item.id !== chat.id)
+    );
+
+    if (activeChat === chat.id) {
+      setActiveChat(null);
+      setMessage("");
+    }
+
+    setChatMenuOpen(null);
+
+  } catch (error) {
+    console.error("Delete chat error:", error);
+    alert(error.message);
+  }
+}
+
+async function renameChat(chat) {
+  const newTitle = window.prompt(
+    "Enter a new chat title:",
+    chat.title
+  );
+
+  if (newTitle === null) return;
+
+  const trimmedTitle = newTitle.trim();
+
+  if (!trimmedTitle) {
+    alert("Chat title cannot be empty.");
+    return;
+  }
+
+  try {
+    const response = await fetch(
+      `${API_URL}/api/conversations/${chat.dbId}`,
+      {
+        method: "PUT",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ title: trimmedTitle }),
+      }
+    );
+
+    const data = await response.json();
+
+    if (!response.ok) {
+      throw new Error(data.detail || "Failed to rename chat.");
+    }
+
+    setChats((previous) =>
+      previous.map((item) =>
+        item.id === chat.id
+          ? { ...item, title: data.title }
+          : item
+      )
+    );
+
+    setChatMenuOpen(null);
+  } catch (error) {
+    console.error("Rename chat error:", error);
+    alert(error.message);
+  }
+}
+
+async function shareChat(chat) {
+  try {
+    const response = await fetch(
+      `${API_URL}/api/conversations/${chat.dbId}`
+    );
+
+    if (!response.ok) {
+      throw new Error("Unable to load conversation.");
+    }
+
+    const data = await response.json();
+
+    const shareText = data.messages
+      .map((item) => {
+        const role = item.role === "user" ? "You" : "GopAI";
+        return `${role}:\n${item.content}`;
+      })
+      .join("\n\n");
+
+    if (navigator.share) {
+      await navigator.share({
+        title: chat.title,
+        text: shareText,
+      });
+    } else {
+      await navigator.clipboard.writeText(shareText);
+      alert("Conversation copied to clipboard!");
+    }
+
+    setChatMenuOpen(null);
+  } catch (error) {
+    if (error.name === "AbortError") return;
+
+    console.error("Share chat error:", error);
+    alert(error.message || "Unable to share conversation.");
+  }
+}
+
+
+async function archiveChat(chat) {
+  const confirmed = window.confirm(
+    `Are you sure you want to archive "${chat.title}"?`
+  );
+
+  if (!confirmed) return;
+
+  try {
+    const response = await fetch(
+      `${API_URL}/api/conversations/${chat.dbId}/archive`,
+      { method: "PUT" }
+    );
+
+    const data = await response.json();
+
+    if (!response.ok) {
+      throw new Error(data.detail || "Failed to archive chat.");
+    }
+
+    setChats((previous) =>
+      previous.filter((item) => item.id !== chat.id)
+    );
+
+    if (activeChat === chat.id) {
+      setActiveChat(null);
+      setMessage("");
+    }
+
+    setChatMenuOpen(null);
+    alert("Chat archived successfully!");
+  } catch (error) {
+    console.error("Archive chat error:", error);
+    alert(error.message);
+  }
+}
+
+
+async function restoreChat(chat) {
+  try {
+    const response = await fetch(
+      `${API_URL}/api/conversations/${chat.id}/restore`,
+      { method: "PUT" }
+    );
+
+    const data = await response.json();
+
+    if (!response.ok) {
+      throw new Error(data.detail || "Failed to restore chat.");
+    }
+
+    setArchivedChats((previous) =>
+      previous.filter((item) => item.id !== chat.id)
+    );
+
+    setChats((previous) => [
+      {
+        id: chat.id,
+        dbId: chat.id,
+        title: chat.title,
+        messages: [],
+      },
+      ...previous.filter((item) => item.id !== chat.id),
+    ]);
+
+    alert("Chat restored successfully!");
+  } catch (error) {
+    console.error("Restore chat error:", error);
+    alert(error.message);
+  }
+}
   // ==========================================
   // 9. SEND MESSAGE TO GOPAI
   // ==========================================
@@ -407,6 +631,18 @@ function App() {
             <span>Memories</span>
           </button>
 
+          <button
+            className="nav-item"
+            onClick={() => {
+              setCurrentView("archived");
+              setActiveChat(null);
+              loadArchivedChats();
+            }}
+          >
+            <span>📦</span>
+            <span>Archived Chats</span>
+          </button>
+
           {/* CHAT HISTORY */}
 
           <div className="sidebar-section">
@@ -422,21 +658,55 @@ function App() {
                   Your conversations will appear here.
                 </p>
               ) : (
-                chats.map((chat) => (
-                  <button
-                    key={chat.id}
-                    className={`history-item ${
-                      activeChat === chat.id ? "active" : ""
-                    }`}
-                    onClick={() => openChat(chat.id)}
-                  >
-                    <span className="history-icon">◷</span>
+                
+chats.map((chat) => (
+  <div
+    key={chat.id}
+    className={`history-item ${
+      activeChat === chat.id ? "active" : ""
+    }`}
+  >
+    <button
+      className="history-chat-button"
+      onClick={() => {
+        setChatMenuOpen(null);
+        openChat(chat.id);
+      }}
+    >
+      <span className="history-icon">◷</span>
+      <span className="history-title">{chat.title}</span>
+    </button>
 
-                    <span className="history-title">
-                      {chat.title}
-                    </span>
-                  </button>
-                ))
+    <button
+      className="chat-menu-button"
+      aria-label="Chat options"
+      onClick={(e) => {
+        e.stopPropagation();
+        setChatMenuOpen(
+          chatMenuOpen === chat.id ? null : chat.id
+        );
+      }}
+    >
+      ⋯
+    </button>
+
+    {chatMenuOpen === chat.id && (
+      <div className="chat-options-menu">
+        <button onClick={() => renameChat(chat)}>✏️ Rename</button>        
+        <button onClick={() => shareChat(chat)}>↗ Share</button>
+        <button onClick={() => alert("Lock coming soon")}>🔒 Lock</button>
+        <button onClick={() => archiveChat(chat)}>📦 Archive</button>
+        <button
+  className="delete-chat-option"
+  onClick={() => deleteChat(chat)}
+>
+  🗑 Delete
+</button>
+      </div>
+    )}
+  </div>
+))
+
               )}
             </div>
           </div>
@@ -452,7 +722,32 @@ function App() {
                 <span>Personal workspace</span>
               </div>
 
-              <span className="profile-menu">•••</span>
+              <button
+  className="profile-menu"
+  onClick={() => setProfileMenuOpen(!profileMenuOpen)}
+>
+  ⋯
+</button>
+
+{profileMenuOpen && (
+  <div className="chat-options-menu profile-options-menu">
+    <button onClick={() => alert("Profile coming soon")}>
+      👤 My Profile
+    </button>
+    <button onClick={() => alert("Settings coming soon")}>
+      ⚙️ Settings
+    </button>
+    <button onClick={() => alert("Appearance coming soon")}>
+      🎨 Appearance
+    </button>
+    <button onClick={() => alert("Memory settings coming soon")}>
+      🧠 Memory Settings
+    </button>
+    <button onClick={() => alert("Sign out coming soon")}>
+      🚪 Sign Out
+    </button>
+  </div>
+)}
             </div>
           </div>
 
@@ -484,14 +779,32 @@ function App() {
 
           </div>
 
-          <button
-            className="share-button"
-            onClick={() =>
-              alert("Sharing will be added later.")
-            }
-          >
-            <span>↗</span> Share
-          </button>
+          <div className="main-menu-container">
+  <button
+    className="chat-menu-button"
+    aria-label="Main conversation options"
+    onClick={() => setMainMenuOpen(!mainMenuOpen)}
+  >
+    ⋯
+  </button>
+
+  {mainMenuOpen && (
+    <div className="chat-options-menu">
+      <button onClick={() => alert("Export coming soon")}>
+        📄 Export
+      </button>
+      <button onClick={() => window.print()}>
+        🖨️ Print
+      </button>
+      <button onClick={() => alert("Clear conversation coming soon")}>
+        🧹 Clear conversation
+      </button>
+      <button onClick={() => alert("Delete coming soon")}>
+        🗑 Delete
+      </button>
+    </div>
+  )}
+</div>
         </header>
 
         {/* CONVERSATION AND MEMORIES */}
@@ -641,6 +954,48 @@ function App() {
 
             </div>
 
+          ) : currentView === "archived" ? (
+
+            /* ARCHIVED CHATS DASHBOARD */
+
+            <div className="memories-dashboard">
+
+              <h1>Archived Chats</h1>
+
+              <p>Your archived conversations are saved here.</p>
+
+              {isLoadingArchived ? (
+                <p>Loading archived chats...</p>
+
+              ) : archivedChats.length === 0 ? (
+                <p>No archived conversations yet.</p>
+
+              ) : (
+
+                <div className="memories-grid">
+
+                  {archivedChats.map((chat) => (
+
+                    <div className="memory-card" key={chat.id}>
+
+                      <h3>{chat.title}</h3>
+
+                      <div className="memory-actions">
+                        <button onClick={() => restoreChat(chat)}>
+                          ↩ Restore
+                        </button>
+                      </div>
+
+                    </div>
+
+                  ))}
+
+                </div>
+
+              )}
+
+            </div>
+
           ) : (
 
             /* CHAT WELCOME SCREEN OR MESSAGES */
@@ -753,10 +1108,14 @@ function App() {
                     )}
 
                     <div className="message-content">
-                      {item.content}
-                    </div>
-
-                  </div>
+                    {item.role === "assistant" ? (
+                    <ReactMarkdown>{item.content}</ReactMarkdown>
+                    ) : (
+                    item.content
+                  )}
+                </div>
+                
+              </div>
 
                 ))}
 

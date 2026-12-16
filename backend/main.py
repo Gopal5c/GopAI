@@ -1,5 +1,7 @@
 
 from typing import Literal
+from argon2 import PasswordHasher
+from argon2.exceptions import VerifyMismatchError, VerificationError
 
 import httpx
 from fastapi import FastAPI, HTTPException
@@ -12,6 +14,7 @@ from models import Conversation, Message, Memory
 import json  
 
 app = FastAPI(title="GopAI API")
+pin_hasher = PasswordHasher()
 
 app.add_middleware(
     CORSMiddleware,
@@ -51,6 +54,13 @@ class ChatMessage(BaseModel):
     content: str
 
 
+class SetLockPin(BaseModel):
+    pin: str = Field(min_length=4, max_length=4, pattern=r"^\d{4}$")
+
+
+class VerifyLockPin(BaseModel):
+    pin: str = Field(min_length=4, max_length=4, pattern=r"^\d{4}$")
+
 class ChatRequest(BaseModel):
     messages: list[ChatMessage] = Field(min_length=1)
     conversation_id: int | None = None
@@ -59,11 +69,13 @@ class MemoryCreate(BaseModel):
     content: str = Field(min_length=1, max_length=5000)
     category: str | None = None
 
-
 class MemoryCreate(BaseModel):
     content: str = Field(min_length=1, max_length=5000)
     category: str | None = None
-    
+
+class ConversationRename(BaseModel):
+    title: str = Field(min_length=1, max_length=255)
+
 @app.get("/")
 def home():
     return {
@@ -73,6 +85,7 @@ def home():
 
 
 # Get all saved conversations
+
 @app.get("/api/conversations")
 def get_conversations():
     db: Session = SessionLocal()
@@ -80,6 +93,10 @@ def get_conversations():
     try:
         conversations = (
             db.query(Conversation)
+            .filter(
+                Conversation.is_archived == False,
+                Conversation.is_locked == False
+            )
             .order_by(Conversation.id.desc())
             .all()
         )
@@ -97,6 +114,57 @@ def get_conversations():
         db.close()
 
 
+# Get all archived conversations
+
+@app.get("/api/conversations/archived")
+def get_archived_conversations():
+    db: Session = SessionLocal()
+
+    try:
+        conversations = (
+            db.query(Conversation) 
+            .filter(Conversation.is_archived == True)
+            .order_by(Conversation.id.desc())
+            .all()
+        )
+
+        return [
+            {
+                "id": chat.id,
+                "title": chat.title,
+                "created_at": chat.created_at,
+            }
+            for chat in conversations
+        ]
+
+    finally:
+        db.close()
+
+# Get all locked conversations
+@app.get("/api/conversations/locked")
+def get_locked_conversations():
+    db: Session = SessionLocal()
+
+    try:
+        conversations = (
+            db.query(Conversation)
+            .filter(Conversation.is_locked == True)
+            .order_by(Conversation.id.desc())
+            .all()
+        )
+
+        return [
+            {
+                "id": chat.id,
+                "title": chat.title,
+                "created_at": chat.created_at,
+            }
+            for chat in conversations
+        ]
+
+    finally:
+        db.close()
+
 # Get messages from one conversation
 @app.get("/api/conversations/{conversation_id}")
 def get_conversation(conversation_id: int):
@@ -111,6 +179,11 @@ def get_conversation(conversation_id: int):
                 detail="Conversation not found.",
             )
 
+        if conversation.is_locked:
+            raise HTTPException(
+                status_code=423,
+                detail="This conversation is locked. Enter your PIN to unlock it.",
+            )
         messages = (
             db.query(Message)
             .filter(Message.conversation_id == conversation_id)
@@ -130,6 +203,238 @@ def get_conversation(conversation_id: int):
                 for item in messages
             ],
         }
+
+    finally:
+        db.close()
+
+# Rename an existing conversation
+@app.put("/api/conversations/{conversation_id}")
+def rename_conversation(
+    conversation_id: int,
+    request: ConversationRename,
+):
+    db: Session = SessionLocal()
+
+    try:
+        conversation = db.get(Conversation, conversation_id)
+
+        if conversation is None:
+            raise HTTPException(
+                status_code=404,
+                detail="Conversation not found.",
+            )
+
+        new_title = request.title.strip()
+
+        if not new_title:
+            raise HTTPException(
+                status_code=422,
+                detail="Conversation title cannot be empty.",
+            )
+
+        conversation.title = new_title
+        db.commit()
+        db.refresh(conversation)
+
+        return {
+            "message": "Conversation renamed successfully.",
+            "id": conversation.id,
+            "title": conversation.title,
+        }
+
+    except Exception:
+        db.rollback()
+        raise
+
+    finally:
+        db.close()
+
+# Archive a conversation
+@app.put("/api/conversations/{conversation_id}/archive")
+def archive_conversation(conversation_id: int):
+    db: Session = SessionLocal()
+
+    try:
+        conversation = db.get(Conversation, conversation_id)
+
+        if conversation is None:
+            raise HTTPException(
+                status_code=404,
+                detail="Conversation not found."
+            )
+
+        conversation.is_archived = True
+        db.commit()
+
+        return {
+            "message": "Conversation archived successfully.",
+            "conversation_id": conversation_id
+        }
+
+    except Exception:
+        db.rollback()
+        raise
+
+    finally:
+        db.close()
+
+
+# Restore an archived conversation
+@app.put("/api/conversations/{conversation_id}/restore")
+def restore_conversation(conversation_id: int):
+    db: Session = SessionLocal()
+
+    try:
+        conversation = db.get(Conversation, conversation_id)
+
+        if conversation is None:
+            raise HTTPException(
+                status_code=404,
+                detail="Conversation not found."
+            )
+
+        conversation.is_archived = False
+        db.commit()
+
+        return {
+            "message": "Conversation restored successfully.",
+            "conversation_id": conversation_id
+        }
+
+    except Exception:
+        db.rollback()
+        raise
+
+    finally:
+        db.close()
+
+
+# Lock a conversation using a 4-digit PIN
+@app.post("/api/conversations/{conversation_id}/lock")
+def lock_conversation(
+    conversation_id: int,
+    request: SetLockPin
+):
+    db: Session = SessionLocal()
+
+    try:
+        conversation = db.get(Conversation, conversation_id)
+
+        if conversation is None:
+            raise HTTPException(
+                status_code=404,
+                detail="Conversation not found."
+            )
+
+        if conversation.is_locked:
+            raise HTTPException(
+                status_code=409,
+                detail="Conversation is already locked."
+            )
+
+        # If a PIN already exists, require the same PIN.
+        if conversation.lock_pin_hash:
+            try:
+                pin_hasher.verify(
+                    conversation.lock_pin_hash,
+                    request.pin
+                )
+            except (VerifyMismatchError, VerificationError):
+                raise HTTPException(
+                    status_code=401,
+                    detail="Incorrect PIN."
+                )
+        else:
+            conversation.lock_pin_hash = pin_hasher.hash(request.pin)
+
+        conversation.is_locked = True
+        db.commit()
+
+        return {
+            "message": "Conversation locked successfully.",
+            "conversation_id": conversation_id
+        }
+
+    finally:
+        db.close()
+
+
+# Unlock a conversation using its PIN
+@app.post("/api/conversations/{conversation_id}/unlock")
+def unlock_conversation(
+    conversation_id: int,
+    request: VerifyLockPin
+):
+    db: Session = SessionLocal()
+
+    try:
+        conversation = db.get(Conversation, conversation_id)
+
+        if conversation is None:
+            raise HTTPException(
+                status_code=404,
+                detail="Conversation not found."
+            )
+
+        if not conversation.is_locked:
+            raise HTTPException(
+                status_code=400,
+                detail="Conversation is not locked."
+            )
+
+        if not conversation.lock_pin_hash:
+            raise HTTPException(
+                status_code=400,
+                detail="No PIN has been configured."
+            )
+
+        try:
+            pin_hasher.verify(
+                conversation.lock_pin_hash,
+                request.pin
+            )
+        except (VerifyMismatchError, VerificationError):
+            raise HTTPException(
+                status_code=401,
+                detail="Incorrect PIN."
+            )
+
+        conversation.is_locked = False
+        db.commit()
+
+        return {
+            "message": "Conversation unlocked successfully.",
+            "conversation_id": conversation_id
+        }
+
+    finally:
+        db.close()
+
+# Delete one conversation and its messages
+@app.delete("/api/conversations/{conversation_id}")
+def delete_conversation(conversation_id: int):
+    db: Session = SessionLocal()
+
+    try:
+        conversation = db.get(Conversation, conversation_id)
+
+        if not conversation:
+            raise HTTPException(
+                status_code=404,
+                detail="Conversation not found"
+            )
+
+        db.delete(conversation)
+        db.commit()
+
+        return {
+            "message": "Conversation deleted successfully",
+            "conversation_id": conversation_id
+        }
+
+    except Exception:
+        db.rollback()
+        raise
 
     finally:
         db.close()

@@ -1,5 +1,6 @@
 
 from datetime import datetime, timezone
+from sqlalchemy import Boolean, Column, Integer, String, DateTime, ForeignKey
 
 from sqlalchemy import (
     Column,
@@ -19,7 +20,10 @@ class Conversation(Base):
 
     id = Column(Integer, primary_key=True, index=True)
     title = Column(String(255), nullable=False)
-
+    is_archived = Column(Boolean, default=False, nullable=False)
+    is_locked = Column(Boolean, default=False, nullable=False)
+    lock_pin_hash = Column(String(255), nullable=True)
+    
     created_at = Column(
         DateTime(timezone=True),
         default=lambda: datetime.now(timezone.utc),
